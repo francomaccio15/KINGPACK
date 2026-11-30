@@ -37,6 +37,14 @@ router.get('/', async (req, res, next) => {
     const sucId = sucursalEfectiva(req);
     const sf    = sucId ? 'AND sucursal_id = $1' : '';
     const p     = sucId ? [sucId] : [];
+    // Compras de mercadería y gastos operativos de un período. Filtrado por
+    // sucursal, los gastos salen de egresos_imputados (prorrateo entre
+    // sucursales, mig 073); las compras siguen por la sucursal del comprobante.
+    const egresosSql = (condFecha) => `SELECT
+          (SELECT COALESCE(SUM(total),0) FROM egresos
+            WHERE deleted_at IS NULL AND tipo_operacion = 'compra_mercaderia' AND ${condFecha} ${sf}) AS mercaderia,
+          (SELECT COALESCE(SUM(${sucId ? 'monto' : 'total'}),0) FROM ${sucId ? 'egresos_imputados' : 'egresos'}
+            WHERE deleted_at IS NULL AND tipo_operacion <> 'compra_mercaderia' AND ${condFecha} ${sf}) AS gastos`;
 
     const [
       ventasHoy, ventasAyer,
@@ -74,27 +82,13 @@ router.get('/', async (req, res, next) => {
         FROM ventas WHERE deleted_at IS NULL AND estado NOT IN ('anulada','preventa')
         AND fecha::date BETWEEN ${MES_ANT_DESDE} AND ${MES_ANT_HASTA} ${sf}`, p),
 
-      pool.query(`SELECT
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion = 'compra_mercaderia'),0)  AS mercaderia,
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion <> 'compra_mercaderia'),0) AS gastos
-        FROM egresos WHERE deleted_at IS NULL AND fecha_emision = CURRENT_DATE ${sf}`, p),
+      pool.query(egresosSql(`fecha_emision = CURRENT_DATE`), p),
 
-      pool.query(`SELECT
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion = 'compra_mercaderia'),0)  AS mercaderia,
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion <> 'compra_mercaderia'),0) AS gastos
-        FROM egresos WHERE deleted_at IS NULL AND fecha_emision = CURRENT_DATE - 1 ${sf}`, p),
+      pool.query(egresosSql(`fecha_emision = CURRENT_DATE - 1`), p),
 
-      pool.query(`SELECT
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion = 'compra_mercaderia'),0)  AS mercaderia,
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion <> 'compra_mercaderia'),0) AS gastos
-        FROM egresos WHERE deleted_at IS NULL
-        AND date_trunc('month', fecha_emision) = date_trunc('month', CURRENT_DATE) ${sf}`, p),
+      pool.query(egresosSql(`date_trunc('month', fecha_emision) = date_trunc('month', CURRENT_DATE)`), p),
 
-      pool.query(`SELECT
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion = 'compra_mercaderia'),0)  AS mercaderia,
-          COALESCE(SUM(total) FILTER (WHERE tipo_operacion <> 'compra_mercaderia'),0) AS gastos
-        FROM egresos WHERE deleted_at IS NULL
-        AND fecha_emision BETWEEN ${MES_ANT_DESDE} AND ${MES_ANT_HASTA} ${sf}`, p),
+      pool.query(egresosSql(`fecha_emision BETWEEN ${MES_ANT_DESDE} AND ${MES_ANT_HASTA}`), p),
 
       pool.query(`SELECT COUNT(*) AS cantidad
         FROM stock s JOIN articulos a ON a.id = s.articulo_id

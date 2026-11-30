@@ -380,6 +380,9 @@ router.get('/estado-resultados', async (req, res, next) => {
       `, baseParams).catch(() => ({ rows: [{ total_nc: 0 }] })),
 
       // ── Egresos agrupados por categoría de resultado ──────────────
+      // Filtrado por sucursal se usa egresos_imputados (mig 073): los gastos
+      // con regla de prorrateo se reparten entre sucursales solo acá, sin tocar
+      // el egreso ni su pago.
       // Se traen TODAS las categorías/rubros/subrubros (LEFT JOIN) para que
       // aparezcan aunque tengan $0. La categoría 'excluido' (Compras) no entra:
       // su costo va como COGS en la utilidad bruta.
@@ -394,12 +397,12 @@ router.get('/estado-resultados', async (req, res, next) => {
           rg.orden   AS rubro_orden,
           sg.id      AS subrubro_id,
           sg.nombre  AS subrubro,
-          COALESCE(SUM(e.total), 0)::float AS monto,
+          COALESCE(SUM(${sucId ? 'e.monto' : 'e.total'}), 0)::float AS monto,
           COUNT(e.id)::int                 AS cantidad
         FROM categorias_resultado cr
         JOIN rubros_gastos rg   ON rg.categoria_resultado_id = cr.id
         JOIN subrubro_gastos sg ON sg.rubro_id = rg.id
-        LEFT JOIN egresos e
+        LEFT JOIN ${sucId ? 'egresos_imputados' : 'egresos'} e
           ON  e.subrubro_gasto_id = sg.id
           AND e.deleted_at IS NULL
           AND e.fecha_emision::date BETWEEN $1 AND $2
@@ -592,17 +595,20 @@ router.get('/estado-resultados/cierre', async (req, res, next) => {
         cr.nombre  AS categoria,
         cr.orden,
         cr.seccion,
-        COALESCE(SUM(e.total), 0)::float AS monto_actual,
+        COALESCE(SUM(e.monto), 0)::float AS monto_actual,
         bool_or(cc.confirmado) AS confirmado
       FROM categorias_resultado cr
       LEFT JOIN rubros_gastos rg   ON rg.categoria_resultado_id = cr.id
       LEFT JOIN subrubro_gastos sg ON sg.rubro_id = rg.id
-      LEFT JOIN egresos e
-        ON  e.subrubro_gasto_id = sg.id
-        AND e.deleted_at IS NULL
-        AND e.fecha_emision::date BETWEEN $1 AND $2
-        AND e.tipo_operacion <> 'compra_mercaderia'
-        AND ($5::uuid IS NULL OR e.sucursal_id = $5::uuid)
+      LEFT JOIN (
+        -- Todas: el total del egreso. Por sucursal: lo imputado (prorrateo, mig 073).
+        SELECT e.subrubro_gasto_id, ${sucursal_id ? 'e.monto' : 'e.total'} AS monto
+        FROM ${sucursal_id ? 'egresos_imputados' : 'egresos'} e
+        WHERE e.deleted_at IS NULL
+          AND e.fecha_emision::date BETWEEN $1 AND $2
+          AND e.tipo_operacion <> 'compra_mercaderia'
+          AND ($5::uuid IS NULL OR e.sucursal_id = $5::uuid)
+      ) e ON e.subrubro_gasto_id = sg.id
       LEFT JOIN cierre_categoria cc
         ON  cc.categoria_resultado_id = cr.id
         AND cc.periodo_anio = $3 AND cc.periodo_mes = $4
@@ -671,7 +677,9 @@ router.get('/estado-resultados/cierre/detalle', async (req, res, next) => {
         )), '')                                       AS comprobante,
         COALESCE(rg.nombre, 'Sin rubro')              AS rubro,
         COALESCE(sg.nombre, 'Sin subrubro')           AS subrubro,
-        e.total::float                                AS monto,
+        COALESCE(ei.monto, e.total)::float            AS monto,
+        e.total::float                                AS total_comprobante,
+        COALESCE(ei.porcentaje, 100)::float           AS porcentaje_imputado,
         e.estado_pago,
         s.nombre                                      AS sucursal
       FROM egresos e
@@ -679,10 +687,12 @@ router.get('/estado-resultados/cierre/detalle', async (req, res, next) => {
       JOIN rubros_gastos   rg ON rg.id = sg.rubro_id AND rg.categoria_resultado_id = $3
       LEFT JOIN proveedores pr ON pr.id = e.proveedor_id
       LEFT JOIN sucursales   s ON s.id  = e.sucursal_id
+      -- Por sucursal: parte imputada según el prorrateo (mig 073).
+      LEFT JOIN egresos_imputados ei ON ei.id = e.id AND ei.sucursal_id = $4::uuid
       WHERE e.deleted_at IS NULL
         AND e.fecha_emision::date BETWEEN $1 AND $2
         AND e.tipo_operacion <> 'compra_mercaderia'
-        AND ($4::uuid IS NULL OR e.sucursal_id = $4::uuid)
+        AND ($4::uuid IS NULL OR ei.id IS NOT NULL)
       ORDER BY e.fecha_emision DESC, e.total DESC
     `, [desde, hasta, categoria_id, sucursal_id]);
 

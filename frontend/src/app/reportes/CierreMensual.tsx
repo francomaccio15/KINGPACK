@@ -22,6 +22,8 @@ interface EgresoDetalle {
   rubro:        string;
   subrubro:     string;
   monto:        number;
+  total_comprobante?:   number;
+  porcentaje_imputado?: number;
   estado_pago:  string | null;
   sucursal:     string | null;
 }
@@ -217,7 +219,14 @@ export default function CierreMensual({ anio, mes, sucursalId = '' }: { anio: nu
                                 <td className="px-3 py-2 whitespace-nowrap text-kp-gray">{e.comprobante || '—'}</td>
                                 <td className="px-3 py-2 text-kp-gray">{e.rubro} <span className="opacity-60">/ {e.subrubro}</span></td>
                                 <td className="px-3 py-2 whitespace-nowrap text-kp-gray">{e.sucursal || '—'}</td>
-                                <td className="px-3 py-2 text-right tabular-nums text-kp-white">{ars.format(e.monto)}</td>
+                                <td className="px-3 py-2 text-right tabular-nums text-kp-white">
+                                  {ars.format(e.monto)}
+                                  {e.porcentaje_imputado != null && e.porcentaje_imputado < 100 && e.total_comprobante != null ? (
+                                    <div className="text-[11px] text-kp-gray" title="Prorrateo entre sucursales: solo afecta el resultado, no el pago">
+                                      {e.porcentaje_imputado}% de {ars.format(e.total_comprobante)}
+                                    </div>
+                                  ) : null}
+                                </td>
                               </tr>
                             ))}
                           </tbody>
