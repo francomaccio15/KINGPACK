@@ -27,6 +27,7 @@ interface Movimiento {
   fecha: string;
   descripcion: string | null;
   medio_pago: string | null;
+  origen?: 'manual' | 'egreso';
 }
 
 interface Totales {
@@ -324,6 +325,7 @@ function ModalMovimientos({ transporte, esAdmin, onCambio, onCerrar }: {
                   <td className="px-3 py-2 text-xs text-kp-gray-lt">
                     {m.descripcion ?? '—'}
                     {m.medio_pago && <span className="text-kp-gray/60"> · {m.medio_pago}</span>}
+                    {m.origen === 'egreso' && <span className="ml-1 text-2xs md:text-[10px] text-kp-gray/60" title="Viene de Egresos: se corrige desde Egresos">· Egresos</span>}
                   </td>
                   <td className="px-3 py-2 text-center">
                     <span className={`inline-block px-2 py-0.5 text-2xs md:text-[10px] font-semibold rounded border ${m.tipo === 'pago' ? 'bg-green-500/10 text-green-400 border-green-500/30' : 'bg-amber-500/10 text-amber-400 border-amber-500/30'}`}>
@@ -334,7 +336,7 @@ function ModalMovimientos({ transporte, esAdmin, onCambio, onCerrar }: {
                   <td className="px-3 py-2 text-right tabular-nums text-xs">{parseFloat(m.haber) ? fmt(m.haber) : '—'}</td>
                   <td className={`px-3 py-2 text-right tabular-nums text-xs font-semibold ${saldoCls(m.saldo)}`}>{fmt(m.saldo)}</td>
                   <td className="px-2 py-2 text-center">
-                    {esAdmin && (
+                    {esAdmin && m.origen !== 'egreso' && (
                       <button onClick={() => borrar(m.id)} title="Eliminar" className="text-kp-gray hover:text-kp-red transition-colors">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
                           <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />

@@ -41,7 +41,7 @@ router.get('/', async (req, res, next) => {
         LEFT JOIN (
           SELECT transporte_id,
                  COALESCE(SUM(debe), 0) - COALESCE(SUM(haber), 0) AS mov
-          FROM movimientos_transporte
+          FROM vw_movimientos_transporte   -- manuales + fletes/pagos de Egresos (mig 075)
           GROUP BY transporte_id
         ) m ON m.transporte_id = t.id
         WHERE ${where}
@@ -145,9 +145,9 @@ router.get('/:id/movimientos', async (req, res, next) => {
       pool.query(`
         SELECT * FROM (
           SELECT
-            id, tipo, debe, haber, fecha, descripcion, medio_pago, created_at,
+            id, tipo, debe, haber, fecha, descripcion, medio_pago, created_at, origen, egreso_id,
             $2::numeric + SUM(debe - haber) OVER (ORDER BY fecha ASC, created_at ASC, id ASC) AS saldo
-          FROM movimientos_transporte
+          FROM vw_movimientos_transporte
           WHERE transporte_id = $1
         ) x
         ORDER BY fecha DESC, created_at DESC, id DESC
@@ -156,7 +156,7 @@ router.get('/:id/movimientos', async (req, res, next) => {
       pool.query(`
         SELECT COALESCE(SUM(debe), 0) AS total_debe,
                COALESCE(SUM(haber), 0) AS total_haber
-        FROM movimientos_transporte WHERE transporte_id = $1
+        FROM vw_movimientos_transporte WHERE transporte_id = $1
       `, [id]),
     ]);
 
@@ -218,6 +218,7 @@ router.post('/:id/movimientos', async (req, res, next) => {
 });
 
 // ─── DELETE /api/transportes/:id/movimientos/:movId ───────────────────────────
+// Solo borra movimientos manuales; los que vienen de Egresos se corrigen allá.
 router.delete('/:id/movimientos/:movId', async (req, res, next) => {
   try {
     const { id, movId } = req.params;
