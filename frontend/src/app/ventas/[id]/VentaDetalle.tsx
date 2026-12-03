@@ -102,13 +102,8 @@ export default async function VentaDetalle({
   const descAplicadoPct   = subtotalBase > 0 ? (descAplicadoMonto / subtotalBase) * 100 : 0;
   const hayDescAplicado   = descAplicadoPct > 0.05;
 
-  // En la impresión de un PRESUPUESTO (preventa) el dueño no quiere que se vea el
-  // precio de lista ni el % de descuento: solo el precio final de cada artículo y
-  // el total. En presupuestos el descuento extra ya viene foldeado en el precio
-  // final de cada renglón, así que la suma de los subtotales da el total exacto.
-  const esPresupuesto = venta.estado === 'preventa';
-  // Desglose Subtotal/Descuento del pie impreso: nunca en presupuestos.
-  const mostrarDesglose = !esPresupuesto && (descuento > 0 || descExtraMonto > 0);
+  // El presupuesto se imprime igual que la venta (P. Lista, Desc. y desglose).
+  const mostrarDesglose = descuento > 0 || descExtraMonto > 0;
 
   // Discriminación de IVA para la factura fiscal. precio_unitario_final YA incluye
   // IVA y descuento; el IVA se calcula sobre el neto ya descontado, agrupado por
@@ -567,13 +562,9 @@ export default async function VentaDetalle({
             <tr style={{ background: '#111', color: 'white' }}>
               <th style={{ textAlign: 'left', padding: '3px 5px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', borderRight: '1px solid #555' }}>Artículo</th>
               <th style={{ textAlign: 'center', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '32px', borderRight: '1px solid #555' }}>Cant.</th>
-              {!esPresupuesto && (
-                <>
-                  <th style={{ textAlign: 'right', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '72px', borderRight: '1px solid #555' }}>P. Lista</th>
-                  <th style={{ textAlign: 'right', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '38px', borderRight: '1px solid #555' }}>Desc.</th>
-                </>
-              )}
-              <th style={{ textAlign: 'right', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '72px', borderRight: '1px solid #555' }}>{esPresupuesto ? 'P. Unit.' : 'P. Final'}</th>
+              <th style={{ textAlign: 'right', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '72px', borderRight: '1px solid #555' }}>P. Lista</th>
+              <th style={{ textAlign: 'right', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '38px', borderRight: '1px solid #555' }}>Desc.</th>
+              <th style={{ textAlign: 'right', padding: '3px 4px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '72px', borderRight: '1px solid #555' }}>P. Final</th>
               <th style={{ textAlign: 'right', padding: '3px 5px', fontSize: '7px', fontWeight: '700', textTransform: 'uppercase', width: '72px' }}>Subtotal</th>
             </tr>
           </thead>
@@ -585,14 +576,10 @@ export default async function VentaDetalle({
                 <tr key={`${item.articulo_id}|${item.unidad_venta}`} style={{ borderBottom: '1px solid #bbb', background: i % 2 === 0 ? 'white' : '#f4f4f4' }}>
                   <td style={{ padding: '2px 5px', fontWeight: '600', borderRight: '1px solid #ccc' }}>{item.nombre}{item.unidad_venta === 'unidad' ? ' (POR UNIDAD)' : ''}</td>
                   <td style={{ padding: '2px 4px', textAlign: 'center', fontVariantNumeric: 'tabular-nums', borderRight: '1px solid #ccc' }}>{parseFloat(item.cantidad).toFixed(0)}</td>
-                  {!esPresupuesto && (
-                    <>
-                      <td style={{ padding: '2px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', borderRight: '1px solid #ccc' }}>{fmt(base)}</td>
-                      <td style={{ padding: '2px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: tieneDesc ? '#dc2626' : '#999', borderRight: '1px solid #ccc' }}>
-                        {tieneDesc ? `${descPct.toFixed(1)}%` : '—'}
-                      </td>
-                    </>
-                  )}
+                  <td style={{ padding: '2px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', borderRight: '1px solid #ccc' }}>{fmt(base)}</td>
+                  <td style={{ padding: '2px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: tieneDesc ? '#dc2626' : '#999', borderRight: '1px solid #ccc' }}>
+                    {tieneDesc ? `${descPct.toFixed(1)}%` : '—'}
+                  </td>
                   <td style={{ padding: '2px 4px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', borderRight: '1px solid #ccc' }}>{fmt(item.precio_unitario_final)}</td>
                   <td style={{ padding: '2px 5px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: '700' }}>{fmt(subtotalItem)}</td>
                 </tr>
