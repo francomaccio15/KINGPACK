@@ -37,8 +37,21 @@ const chequeVacio = (): Cheque => ({ ...chequeExtraVacio(), banco: '', numero_ch
 interface ChequeCartera {
   id: string; origen_tipo: string; banco: string | null; numero_cheque: string | null;
   importe: string; fecha_vencimiento: string | null; origen_nombre: string | null;
+  librador_nombre?: string | null;
   estado?: string;
 }
+/** Búsqueda en la lista de endoso: texto (banco, nº, cliente, librador) o
+ *  número/importe tipeado con o sin puntos ("408.240" encuentra 408240.00). */
+const chequeCoincide = (c: ChequeCartera, q: string) => {
+  const t = q.trim().toLowerCase();
+  if (!t) return true;
+  if ([c.banco, c.numero_cheque, c.origen_nombre, c.librador_nombre]
+    .some(v => (v ?? '').toLowerCase().includes(t))) return true;
+  const dig = t.replace(/[^\d]/g, '');
+  if (!dig || /[a-z]/.test(t)) return false;
+  const entero = String(Math.trunc(parseFloat(c.importe) || 0));
+  return entero.includes(dig) || (c.numero_cheque ?? '').replace(/\D/g, '').includes(dig);
+};
 const ESTADO_CHEQUE_LABEL: Record<string, string> = {
   en_cartera: 'En cartera', depositado: 'Depositado', acreditado: 'Acreditado',
   endosado: 'Endosado', rechazado: 'Rechazado', anulado: 'Anulado',
@@ -179,6 +192,7 @@ export default function PagosProveedorClient() {
   const [chequesRecibidos, setChequesRecibidos] = useState<ChequeCartera[]>([]);
   const [endososSel, setEndososSel]       = useState<Set<string>>(new Set());
   const [loadingCartera, setLoadingCartera] = useState(false);
+  const [qEndoso, setQEndoso] = useState('');
 
   const [saving, setSaving]               = useState(false);
   const [error, setError]                 = useState<string | null>(null);
@@ -365,6 +379,9 @@ export default function PagosProveedorClient() {
       .sort((a, b) => venc(b).localeCompare(venc(a)));
     return [...cart, ...otros];
   }, [chequesRecibidos, chequesCartera]);
+  const listaEndosoVisible = useMemo(
+    () => listaEndoso.filter(c => chequeCoincide(c, qEndoso)),
+    [listaEndoso, qEndoso]);
 
   const toggleEndoso = (id: string) =>
     setEndososSel(prev => {
@@ -1040,10 +1057,18 @@ export default function PagosProveedorClient() {
                   </>
                 ) : (
                   <>
-                    <p className="text-xs font-bold uppercase tracking-widest text-kp-gray">
-                      Cheques recibidos — {listaEndoso.length} cargado{listaEndoso.length === 1 ? '' : 's'},
-                      {' '}{chequesCartera.length} en cartera ({endososSel.size} elegido{endososSel.size === 1 ? '' : 's'})
-                    </p>
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <p className="text-xs font-bold uppercase tracking-widest text-kp-gray">
+                        Cheques recibidos — {listaEndoso.length} cargado{listaEndoso.length === 1 ? '' : 's'},
+                        {' '}{chequesCartera.length} en cartera ({endososSel.size} elegido{endososSel.size === 1 ? '' : 's'})
+                      </p>
+                      <input
+                        type="search" value={qEndoso} onChange={e => setQEndoso(e.target.value)}
+                        placeholder="Buscar nº, importe, banco, cliente o librador"
+                        aria-label="Buscar cheque para endosar"
+                        className="h-8 w-72 max-w-full px-2 text-xs rounded-md bg-kp-surface2 border border-kp-border text-kp-white placeholder:text-kp-gray focus:outline-none focus:border-kp-red"
+                      />
+                    </div>
                     {loadingCartera ? (
                       <p className="text-xs text-kp-gray">Cargando cheques…</p>
                     ) : listaEndoso.length === 0 ? (
@@ -1053,7 +1078,10 @@ export default function PagosProveedorClient() {
                         {chequesCartera.length === 0 && (
                           <p className="text-xs text-kp-gray pb-1">Ningún cheque está en cartera: no hay nada para endosar ahora.</p>
                         )}
-                        {listaEndoso.map(c => {
+                        {listaEndosoVisible.length === 0 && (
+                          <p className="text-xs text-kp-gray pb-1">Ningún cheque coincide con «{qEndoso.trim()}».</p>
+                        )}
+                        {listaEndosoVisible.map(c => {
                           const endosable = (c.estado ?? 'en_cartera') === 'en_cartera';
                           const sel = endosable && endososSel.has(c.id);
                           return (
@@ -1070,6 +1098,11 @@ export default function PagosProveedorClient() {
                                   {(c.banco || 's/banco')} #{c.numero_cheque || 's/nº'}
                                   {c.origen_nombre ? ` · ${c.origen_nombre}` : ''}
                                 </span>
+                                {c.librador_nombre && c.librador_nombre !== c.origen_nombre && (
+                                  <span className="block text-2xs md:text-[11px] text-kp-gray truncate">
+                                    Librador: {c.librador_nombre}
+                                  </span>
+                                )}
                                 <span className="block text-2xs md:text-[10px] text-kp-gray">
                                   Vence {fmtVenc(c.fecha_vencimiento)}
                                   {' · '}

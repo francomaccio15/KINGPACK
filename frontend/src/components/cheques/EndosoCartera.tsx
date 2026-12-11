@@ -14,6 +14,7 @@ export interface ChequeCartera {
   importe: string;
   fecha_vencimiento: string | null;
   origen_nombre: string | null;
+  librador_nombre?: string | null;
 }
 
 /** Lo que espera el backend en `endosos`. */
@@ -69,8 +70,12 @@ export default function EndosoCartera({ value, onChange, objetivo }: Props) {
   const filtrados = useMemo(() => {
     const t = q.trim().toLowerCase();
     if (!t) return cartera;
+    // Texto en banco/nº/cliente/librador, o número/importe con o sin puntos.
+    const dig = /[a-z]/.test(t) ? '' : t.replace(/[^\d]/g, '');
     return cartera.filter(c =>
-      [c.banco, c.numero_cheque, c.origen_nombre, c.importe].some(v => (v ?? '').toLowerCase().includes(t))
+      [c.banco, c.numero_cheque, c.origen_nombre, c.librador_nombre].some(v => (v ?? '').toLowerCase().includes(t))
+      || (!!dig && (String(Math.trunc(parseFloat(c.importe) || 0)).includes(dig)
+        || (c.numero_cheque ?? '').replace(/\D/g, '').includes(dig)))
     );
   }, [cartera, q]);
 
@@ -88,7 +93,7 @@ export default function EndosoCartera({ value, onChange, objetivo }: Props) {
         </p>
         <input
           type="text" value={q} onChange={e => setQ(e.target.value)}
-          placeholder="Buscar banco, número, cliente o importe"
+          placeholder="Buscar nº, importe, banco, cliente o librador"
           className="h-8 w-64 max-w-full px-2 text-xs rounded-md bg-kp-surface2 border border-kp-border text-kp-white placeholder:text-kp-gray focus:outline-none focus:border-kp-red"
         />
       </div>
@@ -115,6 +120,9 @@ export default function EndosoCartera({ value, onChange, objetivo }: Props) {
                     {c.banco || 's/banco'} #{c.numero_cheque || 's/nº'}
                     {c.origen_nombre ? ` · ${c.origen_nombre}` : ''}
                   </span>
+                  {c.librador_nombre && c.librador_nombre !== c.origen_nombre && (
+                    <span className="block text-[11px] text-kp-gray truncate">Librador: {c.librador_nombre}</span>
+                  )}
                   <span className="block text-[11px] text-kp-gray">Vence {fmtVenc(c.fecha_vencimiento)}</span>
                 </span>
                 <span className="shrink-0 text-sm font-semibold tabular-nums text-kp-white">
