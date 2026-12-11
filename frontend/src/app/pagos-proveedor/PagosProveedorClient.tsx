@@ -193,6 +193,9 @@ export default function PagosProveedorClient() {
   const [endososSel, setEndososSel]       = useState<Set<string>>(new Set());
   const [loadingCartera, setLoadingCartera] = useState(false);
   const [qEndoso, setQEndoso] = useState('');
+  // Por defecto solo los endosables: los ya usados (endosados, acreditados…)
+  // confunden ("me salen cheques que no tengo"). Se pueden ver a pedido.
+  const [verUsados, setVerUsados] = useState(false);
 
   const [saving, setSaving]               = useState(false);
   const [error, setError]                 = useState<string | null>(null);
@@ -380,8 +383,9 @@ export default function PagosProveedorClient() {
     return [...cart, ...otros];
   }, [chequesRecibidos, chequesCartera]);
   const listaEndosoVisible = useMemo(
-    () => listaEndoso.filter(c => chequeCoincide(c, qEndoso)),
-    [listaEndoso, qEndoso]);
+    () => listaEndoso.filter(c =>
+      (verUsados || (c.estado ?? 'en_cartera') === 'en_cartera') && chequeCoincide(c, qEndoso)),
+    [listaEndoso, qEndoso, verUsados]);
 
   const toggleEndoso = (id: string) =>
     setEndososSel(prev => {
@@ -1059,8 +1063,7 @@ export default function PagosProveedorClient() {
                   <>
                     <div className="flex items-center justify-between gap-3 flex-wrap">
                       <p className="text-xs font-bold uppercase tracking-widest text-kp-gray">
-                        Cheques recibidos — {listaEndoso.length} cargado{listaEndoso.length === 1 ? '' : 's'},
-                        {' '}{chequesCartera.length} en cartera ({endososSel.size} elegido{endososSel.size === 1 ? '' : 's'})
+                        Cheques en cartera — {chequesCartera.length} ({endososSel.size} elegido{endososSel.size === 1 ? '' : 's'})
                       </p>
                       <input
                         type="search" value={qEndoso} onChange={e => setQEndoso(e.target.value)}
@@ -1069,6 +1072,13 @@ export default function PagosProveedorClient() {
                         className="h-8 w-72 max-w-full px-2 text-xs rounded-md bg-kp-surface2 border border-kp-border text-kp-white placeholder:text-kp-gray focus:outline-none focus:border-kp-red"
                       />
                     </div>
+                    {listaEndoso.length > chequesCartera.length && (
+                      <label className="flex items-center gap-2 text-xs text-kp-gray cursor-pointer select-none w-fit">
+                        <input type="checkbox" checked={verUsados} onChange={e => setVerUsados(e.target.checked)}
+                          className="accent-kp-red" />
+                        Mostrar también los ya usados ({listaEndoso.length - chequesCartera.length}: endosados, acreditados, rechazados…)
+                      </label>
+                    )}
                     {loadingCartera ? (
                       <p className="text-xs text-kp-gray">Cargando cheques…</p>
                     ) : listaEndoso.length === 0 ? (
@@ -1078,8 +1088,10 @@ export default function PagosProveedorClient() {
                         {chequesCartera.length === 0 && (
                           <p className="text-xs text-kp-gray pb-1">Ningún cheque está en cartera: no hay nada para endosar ahora.</p>
                         )}
-                        {listaEndosoVisible.length === 0 && (
-                          <p className="text-xs text-kp-gray pb-1">Ningún cheque coincide con «{qEndoso.trim()}».</p>
+                        {listaEndosoVisible.length === 0 && qEndoso.trim() !== '' && (
+                          <p className="text-xs text-kp-gray pb-1">
+                            Ningún cheque {verUsados ? '' : 'en cartera '}coincide con «{qEndoso.trim()}».
+                          </p>
                         )}
                         {listaEndosoVisible.map(c => {
                           const endosable = (c.estado ?? 'en_cartera') === 'en_cartera';
