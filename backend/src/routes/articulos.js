@@ -365,6 +365,90 @@ router.put('/:id/stock', requireRol('administrador', 'supervisor'), async (req, 
   }
 });
 
+// ─── POST /api/articulos/:id/stock/ajuste ────────────────────────────────────
+// Suma o resta una cantidad al stock de UNA ubicación (adelante o depósito) sin
+// fijar el total: la cuenta se hace en la base sobre el valor del momento, así
+// una venta que entra mientras tanto no se pisa (el conteo del PUT sí la pisa).
+// Body: { sucursal_id, ubicacion: 'adelante'|'deposito', operacion: 'sumar'|'restar',
+//         cantidad (>0), unidad_carga?: 'unidad'|'bulto', motivo? }
+router.post('/:id/stock/ajuste', requireRol('administrador', 'supervisor'), async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const { id } = req.params;
+    const { sucursal_id, ubicacion, operacion, cantidad, unidad_carga, motivo } = req.body;
+
+    if (!sucursal_id) return res.status(400).json({ error: 'Se requiere sucursal_id' });
+    if (ubicacion !== 'adelante' && ubicacion !== 'deposito') {
+      return res.status(400).json({ error: 'Ubicación inválida' });
+    }
+    if (operacion !== 'sumar' && operacion !== 'restar') {
+      return res.status(400).json({ error: 'Operación inválida' });
+    }
+    let cant = parseFloat(cantidad);
+    if (!Number.isFinite(cant) || cant <= 0) {
+      return res.status(400).json({ error: 'La cantidad debe ser mayor a 0' });
+    }
+
+    await client.query('BEGIN');
+
+    const art = await client.query('SELECT id, unidades_por_bulto FROM articulos WHERE id = $1 AND deleted_at IS NULL', [id]);
+    if (!art.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Artículo no encontrado' }); }
+    const suc = await client.query('SELECT id FROM sucursales WHERE id = $1', [sucursal_id]);
+    if (!suc.rows[0]) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Sucursal no encontrada' }); }
+
+    if (unidad_carga === 'bulto') cant = cantidadStock(cant, unidadesPorBulto(art.rows[0]));
+    const delta = parseFloat(((operacion === 'restar' ? -1 : 1) * cant).toFixed(3));
+
+    // Fila de stock (se crea en 0 si todavía no hay registro para la sucursal).
+    await client.query(`
+      INSERT INTO stock (articulo_id, sucursal_id, cantidad, cantidad_adelante, cantidad_deposito, ultima_actualizacion)
+      VALUES ($1, $2, 0, 0, 0, NOW())
+      ON CONFLICT (articulo_id, sucursal_id) DO NOTHING
+    `, [id, sucursal_id]);
+    const { rows: [cur] } = await client.query(
+      `SELECT cantidad_adelante, cantidad_deposito FROM stock
+        WHERE articulo_id = $1 AND sucursal_id = $2 FOR UPDATE`,
+      [id, sucursal_id]
+    );
+    const col = ubicacion === 'adelante' ? 'cantidad_adelante' : 'cantidad_deposito';
+    const actualUbic = parseFloat(cur[col]) || 0;
+    if (actualUbic + delta < -0.0001) {
+      await client.query('ROLLBACK');
+      const lugar = ubicacion === 'adelante' ? 'adelante' : 'en el depósito';
+      return res.status(409).json({ error: `No se puede restar más de lo que hay ${lugar} (${actualUbic}).` });
+    }
+
+    // Se toca el componente explícitamente: el trigger recalcula el total.
+    const { rows: [nuevo] } = await client.query(`
+      UPDATE stock SET ${col} = ${col} + $1::numeric, ultima_actualizacion = NOW()
+       WHERE articulo_id = $2 AND sucursal_id = $3
+       RETURNING cantidad, cantidad_adelante, cantidad_deposito
+    `, [delta, id, sucursal_id]);
+
+    const lugarTxt = ubicacion === 'adelante' ? 'adelante' : 'depósito';
+    const motivoTxt = (motivo && String(motivo).trim())
+      || `${operacion === 'sumar' ? 'Suma' : 'Resta'} manual de stock (${lugarTxt})`;
+    await client.query(`
+      INSERT INTO ajustes_stock (articulo_id, sucursal_id, cantidad_delta, motivo, usuario_id)
+      VALUES ($1, $2, $3, $4, $5)
+    `, [id, sucursal_id, delta, motivoTxt, req.usuario?.id || null]);
+
+    await client.query('COMMIT');
+    res.json({
+      ok: true,
+      cantidad: parseFloat(nuevo.cantidad),
+      cantidad_adelante: parseFloat(nuevo.cantidad_adelante),
+      cantidad_deposito: parseFloat(nuevo.cantidad_deposito),
+      delta,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
 // ─── GET /api/articulos/alicuotas ────────────────────────────────────────────
 router.get('/alicuotas', async (req, res, next) => {
   try {

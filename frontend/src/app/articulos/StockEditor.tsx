@@ -114,6 +114,169 @@ function FilaStock({
     }
   };
 
+  // ── Sumar / Restar: mueve una cantidad sobre lo que hay, sin fijar el total ──
+  const [ajOpen, setAjOpen]       = useState(false);
+  const [ajOp, setAjOp]           = useState<'sumar' | 'restar'>('sumar');
+  const [ajCant, setAjCant]       = useState('');
+  const [ajUbic, setAjUbic]       = useState<'deposito' | 'adelante'>('deposito');
+  const [ajBultos, setAjBultos]   = useState(false);
+  const [ajMotivo, setAjMotivo]   = useState('');
+  const [ajSaving, setAjSaving]   = useState(false);
+  const [ajError, setAjError]     = useState('');
+
+  const ajN = parseFloat(ajCant);
+  const ajOk = Number.isFinite(ajN) && ajN > 0;
+  const ajUnidades = ajOk ? ajN * (ajBultos ? upb : 1) : 0;           // en unidades de stock
+  const ajActualUbic = ajUbic === 'adelante' ? adeActual : depActual;
+  const ajQuedaUbic = ajActualUbic + (ajOp === 'restar' ? -ajUnidades : ajUnidades);
+  const ajQuedaTotal = adeActual + depActual + (ajOp === 'restar' ? -ajUnidades : ajUnidades);
+  const ajNegativo = ajOk && ajQuedaUbic < -0.0001;
+
+  const abrirAjuste = (op: 'sumar' | 'restar') => {
+    setAjOp(op); setAjCant(''); setAjUbic('deposito'); setAjBultos(false);
+    setAjMotivo(''); setAjError(''); setAjOpen(true);
+  };
+
+  const aplicarAjuste = async () => {
+    if (!ajOk || ajNegativo) return;
+    setAjSaving(true); setAjError('');
+    try {
+      const r = await apiFetch(`/api/articulos/${art.id}/stock/ajuste`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sucursal_id:  sucursalId,
+          ubicacion:    ajUbic,
+          operacion:    ajOp,
+          cantidad:     ajN,
+          unidad_carga: ajBultos ? 'bulto' : 'unidad',
+          motivo:       ajMotivo.trim() || undefined,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Error al ajustar el stock');
+      // Los campos del conteo pasan a mostrar el stock nuevo. Si quedan sueltas,
+      // se muestran en unidades (en bultos no se pueden escribir).
+      const nAde2 = parseFloat(d.cantidad_adelante) || 0;
+      const nDep2 = parseFloat(d.cantidad_deposito) || 0;
+      const sigueEnBultos = enBultos && nAde2 % upb === 0 && nDep2 % upb === 0;
+      const div2 = sigueEnBultos ? upb : 1;
+      setEnBultos(sigueEnBultos);
+      setAde(String(nAde2 / div2)); setDep(String(nDep2 / div2));
+      setEstado('ok');
+      onSaved(art.id, d.cantidad, nAde2, nDep2);
+      setAjOpen(false);
+    } catch (e: any) {
+      setAjError(e.message);
+    } finally {
+      setAjSaving(false);
+    }
+  };
+
+  const botonesAjuste = (compacto: boolean) => (
+    <div className={`inline-flex rounded-lg border border-kp-border overflow-hidden ${compacto ? 'text-xs' : 'text-sm'} font-semibold`}>
+      <button type="button" onClick={() => abrirAjuste('sumar')} title="Sumar al stock"
+        className={`${compacto ? 'px-2.5 py-1.5' : 'px-4 min-h-touch'} text-emerald-400 hover:bg-emerald-500/10 transition-colors`}>
+        + Sumar
+      </button>
+      <button type="button" onClick={() => abrirAjuste('restar')} title="Restar del stock"
+        className={`${compacto ? 'px-2.5 py-1.5' : 'px-4 min-h-touch'} border-l border-kp-border text-amber-400 hover:bg-amber-500/10 transition-colors`}>
+        − Restar
+      </button>
+    </div>
+  );
+
+  const segCls = (activo: boolean) =>
+    `px-3 py-2 rounded-lg text-sm font-medium border transition-colors ${activo
+      ? 'bg-kp-red/15 border-kp-red text-kp-white'
+      : 'bg-kp-surface2 border-kp-border text-kp-gray-lt hover:border-kp-gray'}`;
+
+  const modalAjuste = (
+    <Modal
+      open={ajOpen}
+      onClose={() => !ajSaving && setAjOpen(false)}
+      title={`${ajOp === 'sumar' ? 'Sumar a' : 'Restar de'}l stock`}
+      size="sm"
+    >
+      <div className="space-y-4">
+        <div className="rounded-xl bg-kp-surface2 border border-kp-border px-4 py-3">
+          <p className="text-sm font-medium text-kp-white leading-tight">{art.nombre}</p>
+          <p className="text-2xs text-kp-gray font-mono mt-0.5">{art.codigo}</p>
+          <p className="text-xs text-kp-gray mt-2">
+            Stock actual <span className="font-bold text-kp-white tabular-nums">{formatoStock(adeActual + depActual, upb)}</span>
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button type="button" onClick={() => setAjOp('sumar')} className={segCls(ajOp === 'sumar')}>+ Sumar</button>
+          <button type="button" onClick={() => setAjOp('restar')} className={segCls(ajOp === 'restar')}>− Restar</button>
+        </div>
+
+        <div>
+          <label className="block text-xs text-kp-gray uppercase tracking-widest mb-1">Cantidad *</label>
+          <NumericInput
+            value={ajCant}
+            onChange={e => { setAjCant(e.target.value); setAjError(''); }}
+            onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') aplicarAjuste(); }}
+            placeholder="0"
+            autoFocus
+            className="w-full bg-kp-surface2 border border-kp-border rounded-lg px-3 py-2 min-h-touch md:min-h-touch-sm text-base md:text-sm text-right text-kp-white focus:outline-none focus:border-kp-red transition-colors"
+          />
+          {upb > 1 && (
+            <div className="grid grid-cols-2 gap-2 mt-2">
+              <button type="button" onClick={() => setAjBultos(false)} className={segCls(!ajBultos)}>Unidades</button>
+              <button type="button" onClick={() => setAjBultos(true)} className={segCls(ajBultos)}>Bultos ×{upb}</button>
+            </div>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-xs text-kp-gray uppercase tracking-widest mb-1">Ubicación</label>
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" onClick={() => setAjUbic('deposito')} className={segCls(ajUbic === 'deposito')}>
+              Depósito <span className="text-2xs text-kp-gray">({formatoStock(depActual, upb)})</span>
+            </button>
+            <button type="button" onClick={() => setAjUbic('adelante')} className={segCls(ajUbic === 'adelante')}>
+              Adelante <span className="text-2xs text-kp-gray">({formatoStock(adeActual, upb)})</span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-xs text-kp-gray uppercase tracking-widest mb-1">Motivo (opcional)</label>
+          <input
+            value={ajMotivo}
+            onChange={e => setAjMotivo(e.target.value)}
+            placeholder={ajOp === 'sumar' ? 'ej: entraron sueltas, se abrió un bulto…' : 'ej: rotura, muestra…'}
+            className="w-full bg-kp-surface2 border border-kp-border rounded-lg px-3 py-2 min-h-touch md:min-h-touch-sm text-base md:text-sm text-kp-white placeholder:text-kp-gray focus:outline-none focus:border-kp-red transition-colors"
+          />
+        </div>
+
+        {ajOk && (
+          <p className={`text-xs ${ajNegativo ? 'text-kp-red' : 'text-kp-gray'}`}>
+            {ajNegativo
+              ? `No hay tanto en ${ajUbic === 'adelante' ? 'adelante' : 'el depósito'}.`
+              : <>Queda: <span className="font-bold text-kp-white tabular-nums">{formatoStock(ajQuedaTotal, upb)}</span></>}
+          </p>
+        )}
+
+        {ajError && (
+          <p className="text-sm text-kp-red bg-kp-red/10 border border-kp-red/30 rounded-lg px-3 py-2">{ajError}</p>
+        )}
+
+        <div className="flex gap-2 pt-1">
+          <button onClick={() => setAjOpen(false)} disabled={ajSaving}
+            className="flex-1 text-sm py-2 rounded-lg border border-kp-border text-kp-gray hover:text-kp-white transition-colors disabled:opacity-50">
+            Cancelar
+          </button>
+          <button onClick={aplicarAjuste} disabled={ajSaving || !ajOk || ajNegativo}
+            className="flex-1 text-sm py-2 rounded-lg bg-kp-red hover:bg-kp-red-dark text-kp-white font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed">
+            {ajSaving ? 'Guardando…' : ajOp === 'sumar' ? 'Sumar' : 'Restar'}
+          </button>
+        </div>
+      </div>
+    </Modal>
+  );
+
   const inputCls = 'w-24 bg-kp-surface2 border border-kp-border rounded-lg px-3 py-1.5 text-sm text-right text-kp-white ' +
     'placeholder:text-kp-gray focus:outline-none focus:border-kp-red transition-colors';
 
@@ -164,6 +327,8 @@ function FilaStock({
           </button>
         </div>
         {estado === 'err' && <p className="text-2xs text-kp-red mt-1">{msg}</p>}
+        <div className="mt-2">{botonesAjuste(false)}</div>
+        {modalAjuste}
       </div>
     );
   }
@@ -201,7 +366,9 @@ function FilaStock({
         {totalTexto}
       </td>
       <td className="px-4 py-2">
-        <div className="flex items-center justify-end">
+        <div className="flex items-center justify-end gap-2">
+          {botonesAjuste(true)}
+          {modalAjuste}
           <button
             onClick={guardar}
             disabled={!cambio || saving}
@@ -339,6 +506,7 @@ export default function StockEditor({
 
       <p className="text-xs text-kp-gray/70">
         Ingresá la cantidad real contada en cada ubicación (Adelante y Depósito). El <span className="text-kp-white font-semibold">Stock actual</span> es la suma de ambas; el sistema calcula la diferencia y la registra como ajuste.
+        Para agregar o sacar una cantidad sin recontar (ej. entraron sueltas), usá <span className="text-kp-white font-semibold">+ Sumar / − Restar</span>: se suma sobre lo que haya en ese momento.
       </p>
 
       {error && (
