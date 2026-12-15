@@ -23,6 +23,7 @@ const MEDIOS_REQUIEREN_CUENTA = ['qr', 'tarjeta de débito', 'tarjeta de debito'
 
 interface MedioPago { id: string; nombre: string; requiere_cuenta?: boolean }
 interface CuentaBancaria { id: string; nombre: string; banco?: string | null }
+interface ClienteOpcion { id: string; razon_social: string; cuit?: string | null }
 
 export default function EditarPago({
   clienteId,
@@ -61,6 +62,30 @@ export default function EditarPago({
   );
   const cambiaMedio = medioPagoId && medioPagoId !== (medioActualId ?? '');
 
+  // Cambio de cliente: el cobro se cargó a otro cliente por error.
+  const [cambiarCliente, setCambiarCliente] = useState(false);
+  const [busqueda, setBusqueda]             = useState('');
+  const [resultados, setResultados]         = useState<ClienteOpcion[]>([]);
+  const [buscando, setBuscando]             = useState(false);
+  const [destino, setDestino]               = useState<ClienteOpcion | null>(null);
+  const cambiaCliente = cambiarCliente && !!destino;
+
+  useEffect(() => {
+    if (!cambiarCliente || destino) return;
+    const q = busqueda.trim();
+    if (q.length < 2) { setResultados([]); return; }
+    let vivo = true;
+    setBuscando(true);
+    const t = setTimeout(() => {
+      apiFetch(`/api/clientes?q=${encodeURIComponent(q)}&limit=8`)
+        .then(r => r.ok ? r.json() : Promise.reject())
+        .then(d => { if (vivo) setResultados((d.clientes ?? []).filter((c: ClienteOpcion) => c.id !== clienteId)); })
+        .catch(() => { if (vivo) setResultados([]); })
+        .finally(() => { if (vivo) setBuscando(false); });
+    }, 250);
+    return () => { vivo = false; clearTimeout(t); };
+  }, [busqueda, cambiarCliente, destino, clienteId]);
+
   useEffect(() => {
     if (!open) return;
     apiFetch('/api/ventas/medios-pago')
@@ -93,12 +118,17 @@ export default function EditarPago({
     setMotivo('');
     setMedioPagoId(medioActualId ?? '');
     setCuentaId(cuentaActualId ?? '');
+    setCambiarCliente(false);
+    setBusqueda('');
+    setResultados([]);
+    setDestino(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!motivo.trim()) { setError('Indicá el motivo de la edición'); return; }
     if (requiereCuenta && !cuentaId) { setError('Seleccioná la cuenta que recibe el pago'); return; }
+    if (cambiarCliente && !destino) { setError('Elegí el cliente al que corresponde el pago'); return; }
     setError('');
     setLoading(true);
     try {
@@ -109,12 +139,15 @@ export default function EditarPago({
           motivo: motivo.trim(),
           medio_pago_id: medioPagoId || null,
           cuenta_bancaria_id: cuentaId || null,
+          cliente_destino_id: cambiaCliente ? destino!.id : null,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'Error al editar el pago');
+      const irA = cambiaCliente ? destino!.id : null;
       cerrar();
-      router.refresh();
+      if (irA) router.push(`/clientes/${irA}`);
+      else router.refresh();
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -211,12 +244,67 @@ export default function EditarPago({
             </div>
           )}
 
+          {/* Cambiar cliente: el cobro se le cargó a otro cliente */}
+          <div className="rounded-xl border border-kp-border bg-kp-surface2/50 px-3 py-3">
+            <label className="flex items-center gap-2 text-sm text-kp-gray-lt cursor-pointer select-none">
+              <input type="checkbox" checked={cambiarCliente}
+                onChange={e => { setCambiarCliente(e.target.checked); if (!e.target.checked) { setDestino(null); setBusqueda(''); setResultados([]); } }}
+                className="accent-sky-500 w-4 h-4" />
+              El pago es de otro cliente
+            </label>
+
+            {cambiarCliente && (
+              <div className="mt-3">
+                {destino ? (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-500 bg-sky-500/10 px-3 py-2">
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-sky-300 truncate">{destino.razon_social}</div>
+                      {destino.cuit && <div className="text-2xs md:text-[11px] text-kp-gray">CUIT {destino.cuit}</div>}
+                    </div>
+                    <button type="button" onClick={() => { setDestino(null); setBusqueda(''); }}
+                      className="text-xs text-kp-gray hover:text-kp-white shrink-0">Cambiar</button>
+                  </div>
+                ) : (
+                  <>
+                    <input
+                      value={busqueda} onChange={e => setBusqueda(e.target.value)}
+                      placeholder="Buscar cliente por nombre o CUIT…"
+                      className="w-full bg-kp-surface2 border border-kp-border rounded-lg px-3 py-2 min-h-touch md:min-h-touch-sm text-base md:text-sm text-kp-white
+                        placeholder:text-kp-gray focus:outline-none focus:border-sky-500 transition-colors"
+                    />
+                    {busqueda.trim().length >= 2 && (
+                      <div className="mt-1 max-h-48 overflow-y-auto rounded-lg border border-kp-border divide-y divide-kp-border">
+                        {buscando && resultados.length === 0 ? (
+                          <div className="px-3 py-2 text-xs text-kp-gray italic">Buscando…</div>
+                        ) : resultados.length === 0 ? (
+                          <div className="px-3 py-2 text-xs text-kp-gray italic">Sin resultados</div>
+                        ) : resultados.map(c => (
+                          <button key={c.id} type="button" onClick={() => setDestino(c)}
+                            className="w-full text-left px-3 py-2 text-sm text-kp-gray-lt hover:bg-sky-500/10 hover:text-sky-300 transition-colors">
+                            {c.razon_social}
+                            {c.cuit && <span className="ml-2 text-2xs md:text-[11px] text-kp-gray">{c.cuit}</span>}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+                <p className="text-2xs md:text-[11px] text-kp-gray mt-2">
+                  El pago pasa a la cuenta corriente de ese cliente y deja de figurar en esta. La caja no cambia: solo se corrige el nombre del movimiento.
+                </p>
+                {esChequeActual && (
+                  <p className="text-2xs md:text-[11px] text-amber-400/80 mt-1">Los cobros con cheque no se pueden pasar a otro cliente desde acá.</p>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Motivo (obligatorio) */}
           <div>
             <label className="block text-xs text-kp-gray uppercase tracking-widest mb-1">Motivo de la edición *</label>
             <textarea
               value={motivo} onChange={e => setMotivo(e.target.value)}
-              placeholder={cambiaMedio ? 'ej: se clickeó Efectivo por error, era Transferencia...' : 'ej: se cargó mal el monto, faltó descuento...'}
+              placeholder={cambiaCliente ? 'ej: se cargó por error en otro cliente...' : cambiaMedio ?'ej: se clickeó Efectivo por error, era Transferencia...' : 'ej: se cargó mal el monto, faltó descuento...'}
               rows={3}
               className="w-full bg-kp-surface2 border border-kp-border rounded-lg px-3 py-2 min-h-touch md:min-h-touch-sm text-base md:text-sm text-kp-white
                 placeholder:text-kp-gray focus:outline-none focus:border-sky-500 transition-colors resize-none"
@@ -233,7 +321,7 @@ export default function EditarPago({
               className="flex-1 py-2 rounded-lg border border-kp-border text-kp-gray text-sm hover:text-kp-white hover:border-kp-gray transition-colors">
               Cancelar
             </button>
-            <button type="submit" disabled={loading || !monto || !motivo.trim()}
+            <button type="submit" disabled={loading || !monto || !motivo.trim() || (cambiarCliente && !destino)}
               className="flex-1 py-2 rounded-lg bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white text-sm font-semibold transition-colors">
               {loading ? 'Guardando…' : 'Guardar cambios'}
             </button>

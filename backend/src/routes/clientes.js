@@ -636,10 +636,19 @@ router.post('/:id/pagos', async (req, res, next) => {
 //     - el medio nuevo es efectivo y no hay ninguna caja abierta,
 //     - hay un cheque de por medio (su ciclo se maneja aparte),
 //     - falta la cuenta destino de un medio bancario.
+// • Cambio de cliente (`cliente_destino_id`: se le cargó el cobro a otro
+//   cliente): el mismo pago pasa a la cuenta corriente del cliente correcto y
+//   desaparece del historial del equivocado. La caja y el banco NO se tocan (la
+//   plata entró igual); sólo se corrige el texto de sus movimientos, también
+//   con la caja cerrada. No aplica a cheques (el cheque está a nombre del cliente).
 router.put('/:id/pagos/:movId', requireRol('cajero', 'administrador'), async (req, res, next) => {
   const { id, movId } = req.params;
-  const { monto, motivo, medio_pago_id, cuenta_bancaria_id } = req.body;
+  const { monto, motivo, medio_pago_id, cuenta_bancaria_id, cliente_destino_id } = req.body;
   const montoNum = parseFloat(monto);
+  const destinoId = cliente_destino_id && cliente_destino_id !== id ? String(cliente_destino_id) : null;
+  if (destinoId && !/^[0-9a-f-]{36}$/i.test(destinoId)) {
+    return res.status(400).json({ error: 'Cliente destino inválido' });
+  }
 
   if (!montoNum || montoNum <= 0) {
     return res.status(400).json({ error: 'El monto debe ser mayor a 0' });
@@ -844,18 +853,88 @@ router.put('/:id/pagos/:movId', requireRol('cajero', 'administrador'), async (re
       );
     }
 
+    // ── Cambio de cliente ────────────────────────────────────────────────────
+    let detalleCliente = '';
+    let clienteFinalId = id;
+    if (destinoId) {
+      const { rows: [destino] } = await dbClient.query(
+        `SELECT id, razon_social FROM clientes WHERE id = $1 AND deleted_at IS NULL`,
+        [destinoId]
+      );
+      if (!destino) {
+        await dbClient.query('ROLLBACK');
+        return res.status(404).json({ error: 'Cliente destino no encontrado' });
+      }
+
+      // Medio con el que quedó el cobro (el del pago o, si es histórico, el de su caja).
+      const { rows: [medioFinal] } = await dbClient.query(`
+        SELECT COALESCE(mp.nombre, mpc.nombre, '') AS nombre
+          FROM cuentas_corrientes_cliente cc
+          LEFT JOIN medios_pago mp ON mp.id = cc.medio_pago_id
+          LEFT JOIN movimientos_caja mc ON mc.origen_tipo = 'pago_cliente' AND mc.origen_id = cc.id
+          LEFT JOIN medios_pago mpc ON mpc.id = mc.medio_pago_id
+         WHERE cc.id = $1
+         LIMIT 1
+      `, [movId]);
+      if (/cheque/i.test(medioFinal?.nombre || '')) {
+        await dbClient.query('ROLLBACK');
+        return res.status(400).json({ error: 'Un cobro con cheque no se puede pasar a otro cliente desde acá: el cheque está a nombre del cliente. Lo ajusta el administrador.' });
+      }
+
+      await dbClient.query(
+        `UPDATE cuentas_corrientes_cliente SET cliente_id = $1 WHERE id = $2`,
+        [destino.id, movId]
+      );
+
+      // Caja y banco: la plata no se mueve, sólo el nombre en el concepto.
+      const viejo = `Pago cliente — ${mov.razon_social}`;
+      const nuevo = `Pago cliente — ${destino.razon_social}`;
+      const { rowCount: cajaLinkeada } = await dbClient.query(`
+        UPDATE movimientos_caja SET concepto = replace(concepto, $1, $2)
+         WHERE origen_tipo = 'pago_cliente' AND origen_id = $3
+      `, [viejo, nuevo, movId]);
+      if (!cajaLinkeada) {
+        // Cobro histórico sin origen en caja: mismo criterio que arriba (fecha
+        // exacta + concepto, y sólo si la candidata es única).
+        const { rows: legacy } = await dbClient.query(`
+          SELECT id FROM movimientos_caja
+           WHERE origen_tipo IS NULL AND origen_id IS NULL AND tipo = 'ingreso'
+             AND fecha = $1 AND starts_with(concepto, $2)
+           LIMIT 2
+        `, [mov.fecha, viejo]);
+        if (legacy.length === 1) {
+          await dbClient.query(
+            `UPDATE movimientos_caja SET concepto = replace(concepto, $1, $2) WHERE id = $3`,
+            [viejo, nuevo, legacy[0].id]
+          );
+        }
+      }
+      await dbClient.query(`
+        UPDATE movimientos_cuenta_bancaria SET concepto = replace(concepto, $1, $2)
+         WHERE origen_tipo = 'pago_cliente' AND origen_id = $3
+      `, [viejo, nuevo, movId]);
+
+      clienteFinalId = destino.id;
+      detalleCliente = ` Cliente: ${mov.razon_social} → ${destino.razon_social}.`;
+      await recomputarSaldosCliente(dbClient, destino.id);
+    }
+
     await recomputarSaldosCliente(dbClient, id);
 
-    // Traza en la ficha del cliente (monto 0: no altera el saldo, es informativo)
-    const detalle = `Pago editado: ${fmtMoneda(montoAnterior)} → ${fmtMoneda(montoNum)}.${detalleMedio} Motivo: ${motivo.trim()}`;
+    // Traza en la ficha del cliente (monto 0: no altera el saldo, es informativo).
+    // Si el pago se pasó a otro cliente, la traza va en la ficha del correcto: en
+    // la del equivocado no queda rastro, para que no se preste a confusión.
+    const detalle = destinoId
+      ? `Pago de ${fmtMoneda(montoNum)} traído desde ${mov.razon_social} (se había cargado a ese cliente).${montoNum !== montoAnterior ? ` Monto: ${fmtMoneda(montoAnterior)} → ${fmtMoneda(montoNum)}.` : ''}${detalleMedio} Motivo: ${motivo.trim()}`
+      : `Pago editado: ${fmtMoneda(montoAnterior)} → ${fmtMoneda(montoNum)}.${detalleMedio} Motivo: ${motivo.trim()}`;
     await dbClient.query(
       `INSERT INTO correcciones_saldo_cliente (cliente_id, monto, motivo)
        VALUES ($1, 0, $2)`,
-      [id, detalle]
+      [clienteFinalId, detalle]
     );
 
     // Aviso al administrador vía nota de equipo (aparece en la campanita)
-    const nota = `✏️ Pago editado — ${mov.razon_social}: ${fmtMoneda(montoAnterior)} → ${fmtMoneda(montoNum)}.${detalleMedio} Motivo: ${motivo.trim()}`;
+    const nota = `✏️ Pago editado — ${mov.razon_social}: ${fmtMoneda(montoAnterior)} → ${fmtMoneda(montoNum)}.${detalleMedio}${detalleCliente} Motivo: ${motivo.trim()}`;
     await dbClient.query(
       `INSERT INTO notas_equipo (contenido, tipo, usuario_id)
        VALUES ($1, 'aviso', $2)`,
@@ -863,13 +942,13 @@ router.put('/:id/pagos/:movId', requireRol('cajero', 'administrador'), async (re
     );
 
     const { rows: [actualizado] } = await dbClient.query(
-      `SELECT id, debe, haber, saldo, fecha, origen_tipo, origen_id
+      `SELECT id, cliente_id, debe, haber, saldo, fecha, origen_tipo, origen_id
          FROM cuentas_corrientes_cliente WHERE id = $1`,
       [movId]
     );
 
     await dbClient.query('COMMIT');
-    res.json({ movimiento: actualizado });
+    res.json({ movimiento: actualizado, cliente_id: clienteFinalId });
   } catch (err) {
     await dbClient.query('ROLLBACK');
     next(err);
