@@ -217,6 +217,68 @@ router.post('/:id/movimientos', async (req, res, next) => {
   } catch (err) { next(err); }
 });
 
+// ─── POST /api/transportes/:id/ajuste-saldo ───────────────────────────────────
+// Body: { saldo, fecha?, motivo? }
+// Deja el saldo del transporte en `saldo` cargando un movimiento 'correccion'
+// por la diferencia (no toca el saldo inicial ni los egresos). Se ve en el
+// historial como «Ajuste» y se puede borrar como cualquier movimiento manual.
+router.post('/:id/ajuste-saldo', async (req, res, next) => {
+  const client = await pool.connect();
+  try {
+    const { id } = req.params;
+    const { saldo, fecha, motivo } = req.body;
+
+    const objetivo = Number(saldo);
+    if (saldo === '' || saldo === null || saldo === undefined || !Number.isFinite(objetivo)) {
+      return res.status(400).json({ error: 'Ingresá el saldo correcto' });
+    }
+    if (Math.abs(objetivo) > 1e11) return res.status(400).json({ error: 'Saldo fuera de rango' });
+    if (fecha && !/^\d{4}-\d{2}-\d{2}$/.test(String(fecha))) {
+      return res.status(400).json({ error: 'Fecha inválida' });
+    }
+
+    await client.query('BEGIN');
+    // Bloquea el transporte para que dos ajustes simultáneos no calculen mal la diferencia.
+    const { rows: trs } = await client.query(
+      `SELECT id, saldo_inicial FROM transportes WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id]
+    );
+    if (!trs[0]) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Transporte no encontrado' });
+    }
+
+    const { rows: [m] } = await client.query(
+      `SELECT COALESCE(SUM(debe - haber), 0) AS mov FROM vw_movimientos_transporte WHERE transporte_id = $1`, [id]
+    );
+    const actual = +((parseFloat(trs[0].saldo_inicial) || 0) + (parseFloat(m.mov) || 0)).toFixed(2);
+    const dif = +(objetivo - actual).toFixed(2);   // > 0 sube la deuda, < 0 la baja
+
+    if (Math.abs(dif) < 0.005) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'El saldo ya es ese, no hay nada que ajustar' });
+    }
+
+    const fmt = (n) => n.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const descripcion = `Ajuste de saldo: $${fmt(actual)} → $${fmt(objetivo)}`
+      + (motivo && String(motivo).trim() ? ` · ${String(motivo).trim().slice(0, 200)}` : '');
+
+    const { rows } = await client.query(`
+      INSERT INTO movimientos_transporte
+        (transporte_id, tipo, debe, haber, fecha, descripcion, medio_pago, created_by)
+      VALUES ($1, 'correccion', $2, $3, COALESCE($4::date::timestamptz, NOW()), $5, NULL, $6)
+      RETURNING id
+    `, [id, dif > 0 ? dif : 0, dif < 0 ? -dif : 0, fecha || null, descripcion, req.usuario?.id || null]);
+
+    await client.query('COMMIT');
+    res.status(201).json({ id: rows[0].id, saldo_anterior: actual.toFixed(2), saldo: objetivo.toFixed(2), ajuste: dif.toFixed(2) });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
 // ─── DELETE /api/transportes/:id/movimientos/:movId ───────────────────────────
 // Solo borra movimientos manuales; los que vienen de Egresos se corrigen allá.
 router.delete('/:id/movimientos/:movId', async (req, res, next) => {

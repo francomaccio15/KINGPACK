@@ -177,6 +177,89 @@ function FormTransporte({ inicial, onGuardar, onCerrar }: { inicial?: Transporte
   );
 }
 
+// ─── Editar saldo (carga un ajuste por la diferencia) ─────────────────────────
+function FormEditarSaldo({ transporte, onGuardar, onCerrar }: {
+  transporte: Transporte; onGuardar: () => void; onCerrar: () => void;
+}) {
+  const actual = parseFloat(String(transporte.saldo_actual ?? '0')) || 0;
+  const [saldo,  setSaldo]  = useState('');
+  const [fecha,  setFecha]  = useState('');
+  const [motivo, setMotivo] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [error,  setError]  = useState<string | null>(null);
+
+  const nuevo = saldo.trim() === '' ? NaN : Number(saldo);
+  const dif   = isNaN(nuevo) ? NaN : +(nuevo - actual).toFixed(2);
+
+  const guardar = async () => {
+    setError(null);
+    if (isNaN(nuevo)) return setError('Ingresá el saldo correcto');
+    if (Math.abs(dif) < 0.005) return setError('El saldo ya es ese, no hay nada que ajustar');
+    setSaving(true);
+    try {
+      const res = await apiFetch(`/api/transportes/${transporte.id}/ajuste-saldo`, {
+        method: 'POST',
+        body: JSON.stringify({ saldo: nuevo, fecha: fecha || null, motivo: motivo.trim() || null }),
+      });
+      const data = await res.json();
+      if (!res.ok) return setError(data.error ?? 'Error al guardar');
+      onGuardar();
+    } catch {
+      setError('Error de conexión');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-kp-surface2 border border-kp-border rounded-lg px-4 py-3">
+        <span className="block text-xs uppercase tracking-widest text-kp-gray">Saldo actual</span>
+        <span className={`text-lg font-bold tabular-nums ${saldoCls(actual)}`}>{fmt(actual)}</span>
+      </div>
+
+      <div>
+        <label className={labelCls}>Saldo correcto *</label>
+        <input type="number" step="0.01" inputMode="decimal" value={saldo} onChange={e => setSaldo(e.target.value)}
+          placeholder="Ej: 1300000" className={inputCls} autoFocus
+          onKeyDown={e => { if (e.key === 'Enter') guardar(); }} />
+        <p className="mt-1 text-2xs md:text-[11px] text-kp-gray/70">Lo que le debés hoy al transporte. 0 = no le debés nada; negativo = saldo a favor tuyo.</p>
+      </div>
+
+      <div className="grid grid-cols-1 xs:grid-cols-2 gap-3">
+        <div>
+          <label className={labelCls}>Fecha del ajuste</label>
+          <input type="date" value={fecha} onChange={e => setFecha(e.target.value)} className={inputCls} />
+        </div>
+        <div>
+          <label className={labelCls}>Motivo</label>
+          <input type="text" value={motivo} onChange={e => setMotivo(e.target.value)} maxLength={200}
+            placeholder="Ej: conciliado con el transportista" className={inputCls} />
+        </div>
+      </div>
+
+      {!isNaN(dif) && Math.abs(dif) >= 0.005 && (
+        <p className="text-sm text-kp-gray-lt bg-kp-surface2 border border-kp-border rounded-lg px-4 py-2">
+          Se carga un ajuste de <span className={`font-semibold tabular-nums ${dif > 0 ? 'text-kp-red' : 'text-green-400'}`}>{dif > 0 ? '+' : '−'}{fmt(Math.abs(dif))}</span>
+          {' '}({dif > 0 ? 'sube' : 'baja'} lo que le debés). No toca la caja, el banco ni los egresos.
+        </p>
+      )}
+
+      {error && <p className="text-sm text-kp-red bg-kp-red/10 border border-kp-red/30 rounded-lg px-4 py-2">{error}</p>}
+
+      <div className="flex gap-3 pt-2">
+        <button onClick={onCerrar} className="flex-1 py-2 min-h-touch md:min-h-touch-sm rounded-lg border border-kp-border text-sm text-kp-gray hover:text-kp-white hover:border-kp-gray transition-colors">
+          Cancelar
+        </button>
+        <button onClick={guardar} disabled={saving}
+          className="flex-1 flex items-center justify-center gap-2 py-2 min-h-touch md:min-h-touch-sm rounded-lg bg-kp-red text-white text-sm font-semibold hover:bg-kp-red/90 transition-colors disabled:opacity-50">
+          {saving ? <><Spinner /> Guardando…</> : 'Guardar saldo'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // ─── Modal movimientos (historial de pedidos y pagos) ─────────────────────────
 function ModalMovimientos({ transporte, esAdmin, onCambio, onCerrar }: {
   transporte: Transporte; esAdmin: boolean; onCambio: () => void; onCerrar: () => void;
@@ -328,8 +411,11 @@ function ModalMovimientos({ transporte, esAdmin, onCambio, onCerrar }: {
                     {m.origen === 'egreso' && <span className="ml-1 text-2xs md:text-[10px] text-kp-gray/60" title="Viene de Egresos: se corrige desde Egresos">· Egresos</span>}
                   </td>
                   <td className="px-3 py-2 text-center">
-                    <span className={`inline-block px-2 py-0.5 text-2xs md:text-[10px] font-semibold rounded border ${m.tipo === 'pago' ? 'bg-green-500/10 text-green-400 border-green-500/30' : 'bg-amber-500/10 text-amber-400 border-amber-500/30'}`}>
-                      {m.tipo === 'pago' ? 'Pago' : 'Pedido'}
+                    <span className={`inline-block px-2 py-0.5 text-2xs md:text-[10px] font-semibold rounded border ${
+                      m.tipo === 'pago' ? 'bg-green-500/10 text-green-400 border-green-500/30'
+                      : m.tipo === 'correccion' ? 'bg-blue-500/10 text-blue-400 border-blue-500/30'
+                      : 'bg-amber-500/10 text-amber-400 border-amber-500/30'}`}>
+                      {m.tipo === 'pago' ? 'Pago' : m.tipo === 'correccion' ? 'Ajuste' : 'Pedido'}
                     </span>
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums text-xs">{parseFloat(m.debe) ? fmt(m.debe) : '—'}</td>
@@ -370,6 +456,7 @@ export default function TransporteClient() {
   const [modalCrear,  setModalCrear]  = useState(false);
   const [modalEditar, setModalEditar] = useState<Transporte | null>(null);
   const [modalMov,    setModalMov]    = useState<Transporte | null>(null);
+  const [modalSaldo,  setModalSaldo]  = useState<Transporte | null>(null);
   const [togglingId,  setTogglingId]  = useState<string | null>(null);
 
   const esAdmin = getStoredUser()?.rol === 'administrador';
@@ -501,6 +588,13 @@ export default function TransporteClient() {
                           <line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" />
                         </svg>
                       </button>
+                      <button onClick={() => setModalSaldo(t)} title="Editar saldo"
+                        className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-kp-gray hover:text-amber-400 hover:bg-amber-500/10 transition-colors whitespace-nowrap">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
+                          <line x1="12" y1="1" x2="12" y2="23" /><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
+                        </svg>
+                        <span className="hidden sm:inline">Saldo</span>
+                      </button>
                       <button onClick={() => setModalEditar(t)} title="Editar"
                         className="p-1.5 rounded-lg text-kp-gray hover:text-kp-white hover:bg-kp-surface2 transition-colors">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4">
@@ -523,7 +617,7 @@ export default function TransporteClient() {
           <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-kp-red inline-block" /> Le debés al transporte</span>
           <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-green-400 inline-block" /> Saldo a favor</span>
           <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-kp-gray inline-block" /> Sin deuda</span>
-          <span className="text-kp-gray/70">· Tocá un saldo para ver los movimientos.</span>
+          <span className="text-kp-gray/70">· Tocá un saldo para ver los movimientos, o «Saldo» para corregirlo.</span>
         </p>
       )}
 
@@ -536,6 +630,11 @@ export default function TransporteClient() {
       {modalEditar && (
         <Modal open title="Editar transporte" onClose={() => setModalEditar(null)}>
           <FormTransporte inicial={modalEditar} onGuardar={() => { setModalEditar(null); cargar(); }} onCerrar={() => setModalEditar(null)} />
+        </Modal>
+      )}
+      {modalSaldo && (
+        <Modal open title={`Editar saldo — ${modalSaldo.razon_social}`} onClose={() => setModalSaldo(null)}>
+          <FormEditarSaldo transporte={modalSaldo} onGuardar={() => { setModalSaldo(null); cargar(); }} onCerrar={() => setModalSaldo(null)} />
         </Modal>
       )}
       {modalMov && (
